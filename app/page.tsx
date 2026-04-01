@@ -1,356 +1,472 @@
-'use client';
+"use client";
 
-import { useState, useCallback, useRef, useEffect } from 'react';
-import { useDropzone } from 'react-dropzone';
-import { Sparkles, Upload, FileText, Trash2, Loader2, Copy, Check, Send, MessageSquare } from 'lucide-react';
-import { Toaster, toast } from 'sonner';
-import ReactMarkdown from 'react-markdown';
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useDropzone } from "react-dropzone";
+import ReactMarkdown from "react-markdown";
+import {
+  AlertCircle,
+  Check,
+  Copy,
+  FileText,
+  Loader2,
+  MessageSquare,
+  Search,
+  Send,
+  Sparkles,
+  Trash2,
+  Upload,
+} from "lucide-react";
+import { Toaster, toast } from "sonner";
+import { decodeArrayBufferToUtf8 } from "@/lib/encoding";
+
+type AnalysisResult = {
+  severity: "critical" | "warning" | "info";
+  summary: string;
+  rootCause: string;
+  recommendations: string[];
+  commandToFix: string;
+  ipStats: Array<{
+    ip: string;
+    count: number;
+    firstSeen: string | null;
+    lastSeen: string | null;
+    eventType: string;
+  }>;
+  timeStats: {
+    totalTimestamps: number;
+    firstSeen: string | null;
+    lastSeen: string | null;
+    byDay: Record<string, number>;
+  };
+};
+
+type ChatItem = {
+  role: "user" | "assistant";
+  content: string;
+};
+
+const TEXT_EXTENSIONS = [
+  ".log",
+  ".txt",
+  ".conf",
+  ".cfg",
+  ".json",
+  ".yaml",
+  ".yml",
+  ".sh",
+  ".sql",
+  ".dockerfile",
+];
+const BINARY_EXTENSIONS = [".wtmp", ".btmp"];
+
+function getFileType(fileName: string): string {
+  const lower = fileName.toLowerCase();
+  if (BINARY_EXTENSIONS.some((ext) => lower.endsWith(ext))) return "utmp";
+  if (lower.endsWith(".dockerfile") || lower === "dockerfile") return "dockerfile";
+  if (lower.endsWith(".conf") || lower.endsWith(".cfg")) return "config";
+  if (lower.endsWith(".yaml") || lower.endsWith(".yml")) return "yaml";
+  if (lower.endsWith(".sql")) return "sql";
+  if (lower.endsWith(".sh")) return "shell";
+  if (lower.endsWith(".json")) return "json";
+  return "text";
+}
 
 export default function Home() {
-  const [content, setContent] = useState('');
+  const [content, setContent] = useState("");
   const [fileName, setFileName] = useState<string | null>(null);
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [detectedEncoding, setDetectedEncoding] = useState<string>("utf-8");
   const [isFileLoading, setIsFileLoading] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
-  const [result, setResult] = useState<any>(null);
-  const [copied, setCopied] = useState(false);
-  const [question, setQuestion] = useState('');
-  const [chatHistory, setChatHistory] = useState<Array<{role: 'user' | 'assistant', content: string}>>([]);
+  const [isExtracting, setIsExtracting] = useState(false);
+  const [result, setResult] = useState<AnalysisResult | null>(null);
+  const [question, setQuestion] = useState("");
+  const [chatHistory, setChatHistory] = useState<ChatItem[]>([]);
   const [isChatLoading, setIsChatLoading] = useState(false);
+  const [copied, setCopied] = useState(false);
   const chatEndRef = useRef<HTMLDivElement>(null);
 
-  const scrollToBottom = () => {
-    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  };
-
   useEffect(() => {
-    scrollToBottom();
+    chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [chatHistory]);
 
-  const onDrop = useCallback((acceptedFiles: File[]) => {
-    console.log('📁 onDrop вызван, файлов:', acceptedFiles.length);
+  const onDrop = useCallback(async (acceptedFiles: File[]) => {
     const file = acceptedFiles[0];
-    
-    if (!file) {
-      console.log('⚠️ Нет файла');
-      return;
-    }
-    
-    console.log('📄 Файл:', file.name);
-    console.log('📏 Размер:', file.size, 'байт');
-    console.log('🏷️ Тип MIME:', file.type);
-    console.log('🔤 Последние 4 символа имени:', file.name.slice(-4));
-    
-    // Проверяем расширение
-    const validExtensions = ['.log', '.txt', '.conf', '.cfg', '.sql', '.json', '.yaml', '.yml', '.sh'];
-    const hasValidExt = validExtensions.some(ext => file.name.toLowerCase().endsWith(ext));
-    
-    if (!hasValidExt && !file.type.includes('text')) {
-      toast.error(`Файл "${file.name}" не поддерживается. Используйте текстовые файлы.`);
-      return;
-    }
-    
+    if (!file) return;
+
+    const lower = file.name.toLowerCase();
+    const isBinary = BINARY_EXTENSIONS.some((ext) => lower.endsWith(ext));
+
     setFileName(file.name);
+    setSelectedFile(file);
+    setResult(null);
+
+    if (isBinary) {
+      setContent("");
+      setDetectedEncoding("binary");
+      toast.success(`Бинарный файл "${file.name}" выбран. Парсинг будет на сервере.`);
+      return;
+    }
+
     setIsFileLoading(true);
-    
-    // Пробуем читать как текст
-    const reader = new FileReader();
-    
-    reader.onload = (e) => {
-      try {
-        const text = e.target?.result as string;
-        console.log('✅ Файл прочитан успешно!');
-        console.log('📝 Длина текста:', text.length, 'символов');
-        console.log('📊 Первые 100 символов:', text.substring(0, 100));
-        
-        if (text.length === 0) {
-          toast.error('Файл пуст');
-          setIsFileLoading(false);
-          return;
-        }
-        
-        setContent(text);
-        toast.success(`Файл "${file.name}" загружен (${(text.length / 1024).toFixed(1)} KB)`);
-      } catch (err) {
-        console.error('❌ Ошибка обработки содержимого:', err);
-        toast.error('Ошибка обработки файла');
-      } finally {
-        setIsFileLoading(false);
-      }
-    };
-    
-    reader.onerror = (e) => {
-      console.error('❌ Ошибка FileReader:', e);
-      console.error('❌ Тип ошибки:', reader.error?.name);
-      console.error('❌ Сообщение:', reader.error?.message);
-      
-      setIsFileLoading(false);
-      
-      toast.error(`Не удалось прочитать "${file.name}" как текст. Попробуйте открыть файл в текстовом редакторе и скопировать содержимое.`);
-    };
-    
-    // Пробуем читать с явной кодировкой UTF-8
     try {
-      reader.readAsText(file, 'UTF-8');
-    } catch (err) {
-      console.error('❌ Ошибка при вызове readAsText:', err);
+      const arrayBuffer = await file.arrayBuffer();
+      const decoded = decodeArrayBufferToUtf8(arrayBuffer);
+      setContent(decoded.text);
+      setDetectedEncoding(decoded.detectedEncoding);
+      toast.success(`Файл "${file.name}" загружен, кодировка: ${decoded.detectedEncoding}`);
+    } catch (error) {
+      console.error(error);
+      toast.error("Не удалось прочитать файл.");
+    } finally {
       setIsFileLoading(false);
-      toast.error('Невозможно прочитать файл. Возможно, файл бинарный или повреждён.');
     }
   }, []);
 
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
     onDrop,
-    accept: {
-      'text/plain': ['.log', '.txt', '.conf', '.cfg', '.sql', '.json', '.yaml', '.yml', '.sh'],
-      'application/json': ['.json'],
-    },
     maxFiles: 1,
+    multiple: false,
   });
 
   const handleAnalyze = async () => {
-    console.log('🔘 handleAnalyze вызвана, content.length:', content.length);
-    
     if (isFileLoading) {
-      toast.error('Файл ещё загружается, подождите...');
+      toast.error("Файл еще загружается.");
       return;
     }
-    
-    if (!content.trim()) {
-      toast.error('Введите лог или загрузите файл');
+    if (!content.trim() && !selectedFile) {
+      toast.error("Добавьте файл или вставьте текст.");
       return;
     }
 
     setIsLoading(true);
     setResult(null);
-
     try {
-      const response = await fetch('/api/analyze', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ logText: content }),
-      });
+      let response: Response;
+      const fileType = fileName ? getFileType(fileName) : "text";
 
-      const data = await response.json();
-
-      if (!response.ok) {
-        throw new Error(data.error || 'Анализ не удался');
+      if (selectedFile && BINARY_EXTENSIONS.some((ext) => selectedFile.name.toLowerCase().endsWith(ext))) {
+        const formData = new FormData();
+        formData.append("file", selectedFile);
+        formData.append("fileType", fileType);
+        if (content.trim()) formData.append("logText", content);
+        response = await fetch("/api/analyze", { method: "POST", body: formData });
+      } else {
+        response = await fetch("/api/analyze", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ logText: content, fileType }),
+        });
       }
 
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Анализ не выполнен.");
+
       setResult(data);
-      toast.success('Анализ завершен!');
-      
-      setChatHistory(prev => [...prev, {
-        role: 'assistant',
-        content: `📊 **Анализ завершен**\n\n**Серьезность:** ${data.severity === 'critical' ? '🔴 Критическая' : data.severity === 'warning' ? '🟡 Предупреждение' : '🔵 Информация'}\n\n**Краткое описание:** ${data.summary}`
-      }]);
+      setChatHistory((prev) => [
+        ...prev,
+        {
+          role: "assistant",
+          content: `Анализ завершен.\n\n**Severity:** ${data.severity}\n\n${data.summary}`,
+        },
+      ]);
+      toast.success("Анализ завершен.");
     } catch (error) {
-      console.error('Error:', error);
-      toast.error(error instanceof Error ? error.message : 'Не удалось проанализировать');
+      toast.error(error instanceof Error ? error.message : "Ошибка анализа.");
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  const handleExtractIps = async () => {
+    if (!content.trim()) {
+      toast.error("Нужен текст для извлечения IP и времени.");
+      return;
+    }
+    setIsExtracting(true);
+    try {
+      const response = await fetch("/api/extract-ips", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ logText: content }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Ошибка извлечения.");
+      setResult((prev) => {
+        const fallback: AnalysisResult = prev ?? {
+          severity: "info",
+          summary: "Только статистика IP и времени",
+          rootCause: "Анализ через LLM не выполнялся",
+          recommendations: ["Запустите полный анализ для рекомендаций."],
+          commandToFix: "-",
+          ipStats: [],
+          timeStats: { totalTimestamps: 0, firstSeen: null, lastSeen: null, byDay: {} },
+        };
+        return { ...fallback, ipStats: data.ipStats, timeStats: data.timeStats };
+      });
+      toast.success("Статистика IP и времени обновлена.");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Ошибка извлечения.");
+    } finally {
+      setIsExtracting(false);
     }
   };
 
   const handleAsk = async () => {
     if (!question.trim()) return;
     if (!result) {
-      toast.error('Сначала выполните анализ');
+      toast.error("Сначала выполните анализ.");
       return;
     }
 
+    const currentQuestion = question;
+    setQuestion("");
+    setChatHistory((prev) => [...prev, { role: "user", content: currentQuestion }]);
     setIsChatLoading(true);
-    setChatHistory(prev => [...prev, { role: 'user', content: question }]);
-    setQuestion('');
 
     try {
-      const response = await fetch('/api/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ 
-          question, 
-          context: { content: content.substring(0, 2000), analysis: result }
+      const response = await fetch("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          question: currentQuestion,
+          context: { logText: content.slice(0, 10000), analysis: result, chatHistory },
         }),
       });
-
       const data = await response.json();
-      setChatHistory(prev => [...prev, { role: 'assistant', content: data.answer }]);
+      if (!response.ok) throw new Error(data.error || "Ошибка чата.");
+      setChatHistory((prev) => [...prev, { role: "assistant", content: data.answer }]);
     } catch (error) {
-      toast.error('Не удалось получить ответ');
-      setChatHistory(prev => [...prev, { role: 'assistant', content: '❌ Не удалось получить ответ. Попробуйте позже.' }]);
+      setChatHistory((prev) => [
+        ...prev,
+        { role: "assistant", content: "Не удалось получить ответ от AI." },
+      ]);
     } finally {
       setIsChatLoading(false);
     }
   };
 
   const handleClear = () => {
-    setContent('');
+    setContent("");
     setFileName(null);
+    setSelectedFile(null);
+    setDetectedEncoding("utf-8");
     setResult(null);
+    setQuestion("");
     setChatHistory([]);
   };
 
-  const copyToClipboard = async (text: string) => {
+  const ipRows = useMemo(() => result?.ipStats ?? [], [result]);
+
+  const severityBadge = useMemo(() => {
+    if (!result) return "bg-slate-700 text-slate-200";
+    if (result.severity === "critical") return "bg-red-500/20 text-red-300";
+    if (result.severity === "warning") return "bg-yellow-500/20 text-yellow-300";
+    return "bg-blue-500/20 text-blue-300";
+  }, [result]);
+
+  async function copyToClipboard(text: string) {
     await navigator.clipboard.writeText(text);
     setCopied(true);
-    toast.success('Скопировано!');
-    setTimeout(() => setCopied(false), 2000);
-  };
-
-  const getSeverityColor = (severity: string) => {
-    switch (severity) {
-      case 'critical': return 'bg-red-500/20 text-red-400 border-red-500/50';
-      case 'warning': return 'bg-yellow-500/20 text-yellow-400 border-yellow-500/50';
-      default: return 'bg-blue-500/20 text-blue-400 border-blue-500/50';
-    }
-  };
-
-  const getSeverityIcon = (severity: string) => {
-    switch (severity) {
-      case 'critical': return '🔴';
-      case 'warning': return '🟡';
-      default: return '🔵';
-    }
-  };
+    toast.success("Скопировано.");
+    setTimeout(() => setCopied(false), 1500);
+  }
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-gray-950 to-gray-900">
+    <main className="min-h-screen bg-slate-950 text-slate-100">
       <Toaster position="top-right" theme="dark" />
-      <div className="container mx-auto px-4 py-8 max-w-7xl">
-        <div className="text-center mb-8">
-          <div className="flex justify-center mb-4">
-            <div className="bg-gradient-to-r from-purple-500 to-pink-500 p-3 rounded-2xl">
-              <Sparkles className="w-8 h-8 text-white" />
-            </div>
+      <div className="mx-auto max-w-7xl px-4 py-8">
+        <div className="mb-8 flex items-center justify-between">
+          <div>
+            <h1 className="text-3xl font-semibold">LogAnalyst AI</h1>
+            <p className="mt-1 text-sm text-slate-400">
+              Анализ логов, бинарных `wtmp/btmp`, конфигов и диалог с AI
+            </p>
           </div>
-          <h1 className="text-4xl font-bold bg-gradient-to-r from-white to-gray-400 bg-clip-text text-transparent">
-            LogAnalyst AI
-          </h1>
-          <p className="text-gray-400 mt-2">
-            AI-анализ логов, конфигов и баз данных с возможностью диалога
-          </p>
+          <Sparkles className="h-8 w-8 text-violet-400" />
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          {/* Левая панель - ввод */}
+        <section className="grid gap-6 lg:grid-cols-2">
           <div className="space-y-4">
-            <div {...getRootProps()} className={`border-2 border-dashed rounded-xl p-6 text-center cursor-pointer transition-all duration-200 ${isDragActive ? 'border-purple-500 bg-purple-500/10' : 'border-gray-700 bg-gray-800/50 hover:border-gray-600'}`}>
+            <div
+              {...getRootProps()}
+              className={`rounded-xl border-2 border-dashed p-6 text-center transition ${
+                isDragActive
+                  ? "border-violet-400 bg-violet-500/10"
+                  : "border-slate-700 bg-slate-900 hover:border-slate-500"
+              }`}
+            >
               <input {...getInputProps()} />
-              <Upload className="w-10 h-10 text-gray-500 mx-auto mb-2" />
-              {isFileLoading ? (
-                <div className="flex items-center justify-center gap-2">
-                  <Loader2 className="w-5 h-5 animate-spin text-purple-400" />
-                  <p className="text-purple-400">Загрузка файла...</p>
-                </div>
-              ) : isDragActive ? (
-                <p className="text-purple-400">Отпустите файл...</p>
-              ) : (
-                <div>
-                  <p className="text-gray-300">Перетащите файл сюда</p>
-                  <p className="text-gray-500 text-sm">логи, конфиги, SQL, JSON, YAML</p>
-                </div>
-              )}
-              {fileName && !isFileLoading && (
-                <div className="mt-2 text-sm text-green-400">
-                  <FileText className="w-4 h-4 inline mr-1" />
-                  {fileName}
-                </div>
+              <Upload className="mx-auto mb-2 h-8 w-8 text-slate-400" />
+              <p className="text-sm text-slate-300">
+                Drag-and-drop: `log`, `txt`, `conf`, `json`, `yaml`, `sh`, `sql`, `Dockerfile`, `wtmp`, `btmp`
+              </p>
+              {fileName && (
+                <p className="mt-2 inline-flex items-center gap-2 text-sm text-emerald-300">
+                  <FileText className="h-4 w-4" />
+                  {fileName} ({detectedEncoding})
+                </p>
               )}
             </div>
 
-            <div>
-              <label className="block text-gray-300 mb-2 font-medium">Содержимое:</label>
-              <textarea 
-                value={content} 
-                onChange={(e) => setContent(e.target.value)} 
-                placeholder="Вставьте лог, конфиг, SQL запрос или любой текст для анализа..." 
-                className="w-full h-64 p-4 bg-gray-900 border border-gray-700 rounded-lg text-gray-200 font-mono text-sm focus:outline-none focus:border-purple-500 resize-none" 
-              />
-            </div>
+            <textarea
+              value={content}
+              onChange={(event) => setContent(event.target.value)}
+              placeholder="Вставьте лог или содержимое файла..."
+              className="h-72 w-full rounded-xl border border-slate-700 bg-slate-900 p-3 font-mono text-sm outline-none focus:border-violet-500"
+            />
 
-            <div className="flex gap-4">
-              <button onClick={handleAnalyze} disabled={isLoading || isFileLoading} className="flex-1 px-6 py-3 bg-gradient-to-r from-purple-600 to-pink-600 text-white font-semibold rounded-lg hover:from-purple-700 hover:to-pink-700 disabled:opacity-50 flex items-center justify-center gap-2">
-                {isLoading ? <><Loader2 className="w-5 h-5 animate-spin" /> Анализирую...</> : <><Sparkles className="w-5 h-5" /> Анализировать</>}
+            <div className="flex flex-wrap gap-3">
+              <button
+                onClick={handleAnalyze}
+                disabled={isLoading || isFileLoading}
+                className="inline-flex items-center gap-2 rounded-lg bg-violet-600 px-4 py-2 font-medium hover:bg-violet-500 disabled:opacity-50"
+              >
+                {isLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
+                Анализировать
               </button>
-              <button onClick={handleClear} className="px-6 py-3 bg-gray-800 text-gray-300 font-semibold rounded-lg hover:bg-gray-700 flex items-center gap-2">
-                <Trash2 className="w-5 h-5" /> Очистить
+              <button
+                onClick={handleExtractIps}
+                disabled={isExtracting || isFileLoading}
+                className="inline-flex items-center gap-2 rounded-lg bg-sky-700 px-4 py-2 font-medium hover:bg-sky-600 disabled:opacity-50"
+              >
+                {isExtracting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
+                IP и время
+              </button>
+              <button
+                onClick={handleClear}
+                className="inline-flex items-center gap-2 rounded-lg bg-slate-800 px-4 py-2 font-medium hover:bg-slate-700"
+              >
+                <Trash2 className="h-4 w-4" />
+                Очистить
               </button>
             </div>
           </div>
 
-          {/* Правая панель - результат и чат */}
           <div className="space-y-4">
-            {result && (
-              <div className="bg-gray-800/50 rounded-lg p-4 border border-gray-700 space-y-3">
-                <div className={`inline-flex items-center gap-2 px-3 py-1 rounded-lg border ${getSeverityColor(result.severity)}`}>
-                  <span>{getSeverityIcon(result.severity)}</span>
-                  <span className="font-semibold uppercase text-sm">
-                    {result.severity === 'critical' ? 'КРИТИЧЕСКАЯ' : result.severity === 'warning' ? 'ПРЕДУПРЕЖДЕНИЕ' : 'ИНФОРМАЦИЯ'}
-                  </span>
+            {result ? (
+              <div className="rounded-xl border border-slate-700 bg-slate-900 p-4">
+                <span className={`rounded-md px-2 py-1 text-xs font-semibold uppercase ${severityBadge}`}>
+                  {result.severity}
+                </span>
+                <p className="mt-3 text-sm text-slate-200">{result.summary}</p>
+                <p className="mt-3 text-sm text-slate-300">
+                  <strong>Root cause:</strong> {result.rootCause}
+                </p>
+                <div className="mt-3">
+                  <p className="text-sm font-medium text-slate-300">Рекомендации</p>
+                  <ul className="mt-1 list-inside list-disc text-sm text-slate-300">
+                    {result.recommendations.map((item, index) => (
+                      <li key={index}>{item}</li>
+                    ))}
+                  </ul>
                 </div>
-                <div><h3 className="text-sm font-semibold text-gray-400">📋 ОПИСАНИЕ</h3><p className="text-gray-200">{result.summary}</p></div>
-                <div><h3 className="text-sm font-semibold text-gray-400">🔍 ПРИЧИНА</h3><p className="text-gray-200">{result.rootCause}</p></div>
-                <div><h3 className="text-sm font-semibold text-gray-400">💡 РЕКОМЕНДАЦИИ</h3><ul className="list-disc list-inside text-gray-200 space-y-1">{result.recommendations?.map((r: string, i: number) => <li key={i}>{r}</li>)}</ul></div>
-                <div><h3 className="text-sm font-semibold text-gray-400">⚡ КОМАНДА ДЛЯ ИСПРАВЛЕНИЯ</h3><div className="relative"><pre className="bg-gray-950 text-green-400 p-2 rounded text-sm overflow-x-auto">{result.commandToFix}</pre><button onClick={() => copyToClipboard(result.commandToFix)} className="absolute top-1 right-1 p-1 bg-gray-700 rounded text-xs">{copied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}</button></div></div>
+                <div className="mt-3">
+                  <p className="text-sm font-medium text-slate-300">Команда</p>
+                  <div className="relative mt-1 rounded-lg bg-slate-950 p-2 pr-9 font-mono text-xs text-emerald-300">
+                    {result.commandToFix}
+                    <button
+                      onClick={() => copyToClipboard(result.commandToFix)}
+                      className="absolute right-2 top-2 text-slate-300 hover:text-white"
+                    >
+                      {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="rounded-xl border border-slate-700 bg-slate-900 p-4 text-sm text-slate-400">
+                <AlertCircle className="mb-2 h-4 w-4" />
+                Результат анализа появится здесь.
               </div>
             )}
 
-            {/* Чат */}
-            <div className="bg-gray-800/50 rounded-lg border border-gray-700 overflow-hidden">
-              <div className="bg-gray-900/50 px-4 py-2 border-b border-gray-700 flex items-center gap-2">
-                <MessageSquare className="w-4 h-4 text-purple-400" />
-                <span className="text-sm font-medium text-gray-300">Вопросы по анализу (на русском)</span>
+            <div className="rounded-xl border border-slate-700 bg-slate-900 p-4">
+              <h2 className="mb-3 text-sm font-semibold">Статистика IP</h2>
+              <div className="max-h-56 overflow-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="text-slate-400">
+                    <tr>
+                      <th className="pb-2">IP</th>
+                      <th className="pb-2">Count</th>
+                      <th className="pb-2">Type</th>
+                      <th className="pb-2">First</th>
+                      <th className="pb-2">Last</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {ipRows.length === 0 ? (
+                      <tr>
+                        <td className="py-2 text-slate-500" colSpan={5}>
+                          Нет данных
+                        </td>
+                      </tr>
+                    ) : (
+                      ipRows.map((row) => (
+                        <tr key={row.ip} className="border-t border-slate-800">
+                          <td className="py-2 pr-2 font-mono">{row.ip}</td>
+                          <td className="py-2 pr-2">{row.count}</td>
+                          <td className="py-2 pr-2">{row.eventType}</td>
+                          <td className="py-2 pr-2">{row.firstSeen ?? "-"}</td>
+                          <td className="py-2">{row.lastSeen ?? "-"}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
               </div>
-              
-              <div className="h-64 overflow-y-auto p-3 space-y-3">
+            </div>
+
+            <div className="rounded-xl border border-slate-700 bg-slate-900">
+              <div className="flex items-center gap-2 border-b border-slate-800 px-4 py-2 text-sm font-medium">
+                <MessageSquare className="h-4 w-4 text-violet-300" />
+                Чат по анализу
+              </div>
+              <div className="h-64 space-y-3 overflow-y-auto p-3">
                 {chatHistory.length === 0 ? (
-                  <div className="text-center text-gray-500 text-sm py-8">
-                    💬 Задайте вопрос по результатам анализа
-                  </div>
+                  <p className="text-sm text-slate-500">После анализа задайте вопрос по инциденту.</p>
                 ) : (
-                  chatHistory.map((msg, i) => (
-                    <div key={i} className={`p-2 rounded-lg ${msg.role === 'user' ? 'bg-purple-600/20 ml-8' : 'bg-gray-700/30 mr-8'}`}>
-                      <span className="text-xs font-bold text-gray-400">{msg.role === 'user' ? '👤 Вы' : '🤖 AI'}</span>
-                      <div className="text-sm text-gray-200 mt-1 prose prose-sm max-w-none">
-                        <ReactMarkdown>{msg.content}</ReactMarkdown>
-                      </div>
+                  chatHistory.map((item, index) => (
+                    <div
+                      key={index}
+                      className={`rounded-lg p-2 text-sm ${
+                        item.role === "user" ? "ml-8 bg-violet-600/20" : "mr-8 bg-slate-800"
+                      }`}
+                    >
+                      <ReactMarkdown>{item.content}</ReactMarkdown>
                     </div>
                   ))
                 )}
                 {isChatLoading && (
-                  <div className="bg-gray-700/30 p-2 rounded-lg mr-8">
-                    <span className="text-xs font-bold text-gray-400">🤖 AI</span>
-                    <div className="flex gap-1 mt-1">
-                      <Loader2 className="w-4 h-4 animate-spin text-purple-400" />
-                      <span className="text-sm text-gray-400">Думаю...</span>
-                    </div>
+                  <div className="mr-8 rounded-lg bg-slate-800 p-2 text-sm text-slate-400">
+                    <Loader2 className="inline h-4 w-4 animate-spin" /> Думаю...
                   </div>
                 )}
                 <div ref={chatEndRef} />
               </div>
-              
-              <div className="p-3 border-t border-gray-700 flex gap-2">
+              <div className="flex gap-2 border-t border-slate-800 p-3">
                 <input
-                  type="text"
                   value={question}
-                  onChange={(e) => setQuestion(e.target.value)}
-                  onKeyPress={(e) => e.key === 'Enter' && handleAsk()}
-                  placeholder="Спросите о причинах, исправлении, оптимизации..."
-                  className="flex-1 p-2 bg-gray-900 border border-gray-700 rounded-lg text-gray-200 text-sm focus:outline-none focus:border-purple-500"
-                  disabled={!result}
+                  onChange={(event) => setQuestion(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") void handleAsk();
+                  }}
+                  placeholder="Почему это произошло и как исправить?"
+                  className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm outline-none focus:border-violet-500"
                 />
                 <button
                   onClick={handleAsk}
-                  disabled={isChatLoading || !result || !question.trim()}
-                  className="px-4 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700 disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
+                  disabled={isChatLoading || !question.trim()}
+                  className="inline-flex items-center gap-2 rounded-lg bg-violet-600 px-3 py-2 text-sm hover:bg-violet-500 disabled:opacity-50"
                 >
-                  <Send className="w-4 h-4" />
+                  <Send className="h-4 w-4" />
                   Отправить
                 </button>
               </div>
             </div>
           </div>
-        </div>
+        </section>
       </div>
-    </div>
+    </main>
   );
 }

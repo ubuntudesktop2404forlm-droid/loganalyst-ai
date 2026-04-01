@@ -1,34 +1,44 @@
-import { NextResponse } from 'next/server';
+import { NextResponse } from "next/server";
 
-const MODEL = 'llama3.1:8b';
+const MODEL = "llama3.1:8b";
 
 export async function POST(request: Request) {
   try {
     const { question, context } = await request.json();
 
-    const prompt = `Ты эксперт по DevOps и системному администрированию. Отвечай на русском языке. 
+    if (typeof question !== "string" || !question.trim()) {
+      return NextResponse.json({ error: "Вопрос обязателен." }, { status: 400 });
+    }
+
+    const prompt = `Ты эксперт по DevOps, SIEM и расследованию инцидентов.
+Отвечай только на русском языке, по делу, структурировано и безопасно.
+Если данных не хватает, явно укажи это.
 
 Контекст анализа:
-${JSON.stringify(context, null, 2)}
+${JSON.stringify(context ?? {}, null, 2)}
 
-Вопрос пользователя: ${question}
+Вопрос пользователя:
+${question}`;
 
-Дай четкий, полезный ответ по существу. Если нужно объяснить сложные моменты — используй примеры.`;
-
-    const response = await fetch('http://localhost:11434/api/generate', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+    const response = await fetch("http://localhost:11434/api/generate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         model: MODEL,
-        prompt: prompt,
+        prompt,
         stream: false,
-        options: { temperature: 0.7, num_predict: 800 }
-      })
+        options: { temperature: 0.4, num_predict: 1000 },
+      }),
     });
 
+    if (!response.ok) {
+      return NextResponse.json({ error: `Ошибка Ollama: ${response.status}` }, { status: 500 });
+    }
+
     const data = await response.json();
-    return NextResponse.json({ answer: data.response });
+    return NextResponse.json({ answer: String(data.response ?? "Нет ответа от модели.") });
   } catch (error) {
-    return NextResponse.json({ error: 'Не удалось получить ответ' }, { status: 500 });
+    console.error("chat api error:", error);
+    return NextResponse.json({ error: "Не удалось получить ответ" }, { status: 500 });
   }
 }
